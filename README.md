@@ -10,7 +10,10 @@ PostgreSQL holds seats for 10 minutes while awaiting payment, stores the price a
 | API | Python 3.12, Flask, psycopg2 |
 | Database | PostgreSQL 18, SQL migrations, `btree_gist` extension |
 | Testing | pytest, Node test runner, SQL, Playwright |
-| Local operation | Docker Compose v2 or running directly on the host |
+| Submitted configuration | API and frontend on the demo PC with Docker Compose v2, database on Neon (cloud PostgreSQL 18) |
+| Alternatives | Local `db` container (offline fallback) or running Flask and Vite directly on the host |
+
+**Quick start for the submitted configuration:** fill `.env` (see [Use the Neon Cloud Database](#use-the-neon-cloud-database)) and run `docker compose -f docker-compose.yml -f docker-compose.neon.yml up --build -d --wait`. The sections "Run with Docker Compose" and "Run Directly on the Host" describe the fully local alternatives.
 
 [Docker Compose](#run-with-docker-compose) · [Run Directly](#run-directly-on-the-host) · [Testing](#testing) · [Troubleshooting](#troubleshooting)
 
@@ -104,7 +107,7 @@ To test the main flow, log in as a customer, select a future showtime, book seat
 | Verify required SQL objects | `docker compose exec -T api python -m scripts.check_schema` |
 | Stop stack and keep volumes | `docker compose down` |
 
-For volumes created before the **Delete** feature, apply the permission migration so the runtime role can delete movies and showtimes. Existing volumes require explicit application of any pending migrations through 0006. [Username upgrade procedure](database/README.md#quy-tắc-username-thống-nhất-0006). See the [booking integrity upgrade](database/README.md#nâng-cấp-toàn-vẹn-booking-0003). [PostgreSQL Guide](database/README.md#quyền-xóa-phim-trên-database-hiện-hữu)
+For volumes created before the **Delete** feature, apply the permission migration so the runtime role can delete movies and showtimes. Existing volumes require explicit application of any pending migrations through 0006. [Username upgrade procedure](database/README.md#unified-username-policy-0006). See the [booking integrity upgrade](database/README.md#booking-integrity-upgrade-0003). [PostgreSQL Guide](database/README.md#movie-delete-permission-on-an-existing-database)
 
 **Change ports.** The example below uses port 8081 for the frontend and 5001 for the API. Put all four lines in `.env`, run `docker compose up -d --wait`, and open `http://localhost:8081`.
 
@@ -135,7 +138,10 @@ powershell -ExecutionPolicy Bypass -File database\cloud\apply_neon.ps1
 docker compose -f docker-compose.yml -f docker-compose.neon.yml up --build -d --wait
 ```
 
-5. Run the SQL demos against Neon: `powershell -ExecutionPolicy Bypass -File database\cloud\apply_neon.ps1 -Demo`.
+5. Run the SQL demos against Neon: `powershell -ExecutionPolicy Bypass -File database\cloud\apply_neon.ps1 -Demo`. It runs `main.sql` (booking, payment, cancellation), `exceptions.sql` (duplicate seat, wrong room, overlap, NaN price) and `permissions_grants.sql` (runtime role privileges). The main scripts end with `ROLLBACK`.
+6. Check the connection: open [http://localhost:5000/health/db](http://localhost:5000/health/db), then the UI at [http://localhost:8080](http://localhost:8080).
+
+The `.env` file holds `DB_PASSWORD` and `SECRET_KEY`. Do not submit or commit it; create it from `backend/.env.example`.
 
 The Neon free plan suspends the database after 5 minutes without queries; the first request afterwards is slower. For an offline fallback, use `docker compose up --build -d --wait` without the override file (local `db` container). Never commit the owner password.
 
@@ -177,7 +183,7 @@ pg_isready -h 127.0.0.1 -p 5432
 
 ### Prepare database and configuration
 
-The following example is for a local server and a **new database** named `cinema_demo`. Run `createdb` and apply migrations 0001, 0003, 0004, 0005 and 0006 before seeding. For a database that already contains data, perform a backup, restore onto a copy, and compare schemas before connecting the application. [Workflow for an existing database](database/README.md#database-đã-có-dữ-liệu)
+The following example is for a local server and a **new database** named `cinema_demo`. Run `createdb` and apply migrations 0001, 0003, 0004, 0005 and 0006 before seeding. For a database that already contains data, perform a backup, restore onto a copy, and compare schemas before connecting the application. [Workflow for an existing database](database/README.md#database-with-existing-data)
 
 **macOS — Terminal**
 
@@ -338,7 +344,9 @@ Run pytest individually with `-m pytest -ra backend/tests`, the SQL suite with `
 | UI opens but movies do not load | Open the API's `/health/db`. Then compare `API_BASE_URL` with the API address and `CORS_ALLOWED_ORIGINS` with the frontend origin being opened. |
 | Port 5000 or 8080 is already in use | With Compose, use the port-change configuration above. When running directly, adjust Flask's `--port` or run `npm exec -- vite --host 127.0.0.1 --port 8081` from `frontend/` using `npm.cmd` on Windows. Update the corresponding origins. |
 | Seed refuses because the database already has data | Use the existing data or add showtimes in **Screenings (Admin)**. The seed requires an initialized schema and empty business tables. |
-| Update reports an error when using **Delete** on an old volume | Grant permissions to the runtime role according to the migration. [PostgreSQL Guide](database/README.md#quyền-xóa-phim-trên-database-hiện-hữu) |
+| Update reports an error when using **Delete** on an old volume | Grant permissions to the runtime role according to the migration. [PostgreSQL Guide](database/README.md#movie-delete-permission-on-an-existing-database) |
+| With Neon: API cannot connect, or the first request is slow | Check `NEON_DB_HOST` is the **direct** host (not `-pooler`) and `DB_PASSWORD` is the `cinema_api` password. The free plan suspends the database after 5 minutes without queries, so open `/health/db` once and retry. The API connects with `PGSSLMODE=require`. |
+| With Neon: demo showtimes are in the past | The seed covers 14 days from the day it was loaded (loaded on 2026-11-28, so showtimes run until about 2026-12-11). Add future showtimes in **Screenings (Admin)**. |
 
 ## Project Structure
 
@@ -356,9 +364,18 @@ frontend/
   legacy/       Fallback HTML UI
   tests/        Frontend unit tests
   e2e/          Browser tests
-database/       PostgreSQL guide
+database/
+  cloud/        Neon setup: apply_neon.ps1 and setup_neon.sql
+  demo/         SQL scripts for the live demo
+  dump/         Schema and full demo dump (schema 0006)
+  model/        ERD (Draw.io, PDF, PNG)
+  maintenance/  One-off maintenance script
+  verification/ Verification results for migration 0006
 docs/           API contract, data model, and business rules
-docker-compose.yml
+docker-compose.yml        Compose stack (api, frontend, local db, test profile)
+docker-compose.neon.yml   Override that points the API at Neon
+최종보고서_neon.pdf         Final report
+cinema_presentation.pptx   Presentation (PDF copy: cinema_presentation.pdf)
 ```
 
-[REST API Contract](docs/api/api_contract.md) · [Business Rules](docs/business/business_rules_decision_log.md) · [Physical Data Model](docs/database/physical_data_model.md) · [PostgreSQL–Flask Integration Contract](docs/database/postgresql_flask_integration_contract.md) · [Migration Progress](PROJECT_PROGRESS.md)
+[REST API Contract](docs/api/api_contract.md) · [Business Rules](docs/business/business_rules_decision_log.md) · [Physical Data Model](docs/database/physical_data_model.md) · [PostgreSQL–Flask Integration Contract](docs/database/postgresql_flask_integration_contract.md) · [PostgreSQL guide](database/README.md)

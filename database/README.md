@@ -1,10 +1,23 @@
-# PostgreSQL cho Cinema
+# PostgreSQL for Cinema
 
-Schema hiện tại gồm [baseline 0001](../backend/migrations/0001_baseline.sql) cùng [migration 0003](../backend/migrations/0003_booking_integrity.sql) [migration 0004](../backend/migrations/0004_finite_money.sql) và [migration 0005](../backend/migrations/0005_username_case_insensitive.sql) và [migration 0006](../backend/migrations/0006_username_validation.sql). Migration 0002 cấp quyền cho role runtime nếu dùng role đó. [Seed demo](../backend/seeds/demo.sql) và [quyền cho volume Compose mới](../backend/migrations/compose-role.sql) có vòng đời riêng. PostgreSQL cần extension `btree_gist`. Phiên bản dùng để kiểm chứng migration là PostgreSQL 18.
+The current schema consists of [baseline 0001](../backend/migrations/0001_baseline.sql) plus [migration 0003](../backend/migrations/0003_booking_integrity.sql), [migration 0004](../backend/migrations/0004_finite_money.sql), [migration 0005](../backend/migrations/0005_username_case_insensitive.sql) and [migration 0006](../backend/migrations/0006_username_validation.sql). Migration 0002 grants permissions to the runtime role if that role is used. The [demo seed](../backend/seeds/demo.sql) and the [permissions for a new Compose volume](../backend/migrations/compose-role.sql) have their own lifecycles. PostgreSQL needs the `btree_gist` extension. Migrations were verified on PostgreSQL 18.
 
-## Tạo database mới
+| Folder | Content |
+|---|---|
+| `cloud/` | Scripts that load the schema, runtime role and demo seed into the Neon cloud database |
+| `demo/` | SQL scripts used in the live demo |
+| `dump/` | Schema and full demo dump (schema 0006) |
+| `model/` | Physical and logical ERD (Draw.io, PDF, PNG) |
+| `maintenance/` | One-off maintenance script for confirmed test accounts |
+| `verification/0006/` | Verification results for migration 0006 |
 
-Để chạy bằng Compose, làm theo [README gốc](../README.md). Để tự quản lý server, dùng role setup có quyền tạo DB và extension. Ví dụ sau dành cho database mới tên `cinema_demo`, chạy từ root bằng client PostgreSQL:
+## Neon Cloud Database
+
+The submitted configuration keeps the database on Neon (PostgreSQL 18, Singapore) while the API and frontend run on the demo PC. See [Use the Neon Cloud Database](../README.md#use-the-neon-cloud-database). `cloud/apply_neon.ps1` applies 0001 to 0006, creates the `cinema_api` runtime role from `cloud/setup_neon.sql`, and loads the seed. With `-Demo` it runs `demo/main.sql`, `demo/exceptions.sql` and `demo/permissions_grants.sql` against Neon. The demo scripts only accept databases whose names start with `cinema_test_`.
+
+## Create a New Database
+
+To run with Compose, follow the [root README](../README.md). To manage the server yourself, use a setup role that can create databases and extensions. The example below creates a new database named `cinema_demo` and runs from the repository root with the PostgreSQL client:
 
 ```sh
 createdb cinema_demo
@@ -16,32 +29,32 @@ psql -X -v ON_ERROR_STOP=1 -d cinema_demo -f backend/migrations/0006_username_va
 psql -X -v ON_ERROR_STOP=1 -d cinema_demo -f backend/seeds/demo.sql
 ```
 
-Đặt `PGHOST`, `PGPORT`, `PGUSER` và credential libpq cho phiên setup. API dùng role runtime riêng. Xem danh sách quyền trong [hợp đồng DB](../docs/database/postgresql_flask_integration_contract.md). Có thể chạy lại công cụ đổi mật khẩu bằng `python backend/scripts/set_demo_passwords.py --username admin` với các biến `SETUP_DB_*` riêng.
+Set `PGHOST`, `PGPORT`, `PGUSER` and the libpq credentials for the setup session. The API uses a separate runtime role. See the list of permissions in the [database contract](../docs/database/postgresql_flask_integration_contract.md). The password tool can be run again with `python backend/scripts/set_demo_passwords.py --username admin` using its own `SETUP_DB_*` variables.
 
-## Database đã có dữ liệu
+## Database With Existing Data
 
-Chỉ thực hiện nâng cấp trên database đang có sau khi đã có phê duyệt. **Lưu ý với Docker Compose:** `docker compose restart` hoặc `docker compose up` **không chạy lại** các init script trong `/docker-entrypoint-initdb.d/` khi volume `cinema_data` đã tồn tại; các migration mới phải được áp dụng thủ công bằng role chủ database (`cinema_owner`).
+Upgrade an existing database only after approval. **Note for Docker Compose:** `docker compose restart` or `docker compose up` **does not run the init scripts again** in `/docker-entrypoint-initdb.d/` when the `cinema_data` volume already exists. New migrations must be applied manually with the database owner role (`cinema_owner`).
 
-1. **Dừng toàn bộ writer** vào đúng project (ví dụ `docker compose stop api`), kiểm tra catalog hiện tại và dữ liệu bất thường trước khi backup.
-2. **Tạo backup custom + globals không có password** và thử restore vào cluster/database test biệt lập trước khi chạm vào bản chính:
+1. **Stop every writer** to the project (for example `docker compose stop api`), then check the current catalog and any abnormal data before taking a backup.
+2. **Create a custom-format backup and a globals dump without passwords**, and test the restore on an isolated cluster or database before touching the primary:
 
 ```sh
-# Ví dụ với Compose (chạy từ thư mục gốc)
+# Example with Compose (run from the root directory)
 docker compose exec -T db pg_dump -Fc -U cinema_owner -d cinema > cinema_pre_upgrade.dump
 docker compose exec -T db pg_dumpall --globals-only --no-role-passwords -U cinema_owner > cinema_globals.sql
 ```
 
-3. Trên bản sao đã restore, chạy `python -m scripts.check_schema` từ `backend/` (phiên `readonly=True`) để kiểm tra bảng, hàm, trigger đang bật, index, constraint (gồm `0003`, `0004`, index `users_username_lower_key` của `0005` và CHECK username của `0006`), kiểu `bookings.total_amount numeric(12,2)`, `booking_seats.showtime_id NOT NULL`, extension `btree_gist` và cột `movies.poster_url`.
-4. Đối chiếu định nghĩa bằng `pg_dump --schema-only --no-owner --no-privileges` giữa bản sao và một DB mới dựng từ cùng chuỗi migration trên cùng major version. Ngoài ra, **so sánh riêng grants của role runtime**, **constraints (`convalidated = true`)** và **fingerprint/số dòng** của 7 bảng trước và sau nâng cấp:
+3. On the restored copy, run `python -m scripts.check_schema` from `backend/` (a `readonly=True` session). It checks tables, functions, enabled triggers, indexes, constraints (including `0003`, `0004`, the `users_username_lower_key` index from `0005` and the username CHECK from `0006`), the type `bookings.total_amount numeric(12,2)`, `booking_seats.showtime_id NOT NULL`, the `btree_gist` extension and the column `movies.poster_url`.
+4. Compare definitions with `pg_dump --schema-only --no-owner --no-privileges` between the copy and a new database built from the same migration chain on the same major version. Also **compare the runtime role grants separately**, the **constraints (`convalidated = true`)** and the **fingerprint and row counts** of the seven tables before and after the upgrade:
 
 ```sql
--- Kiểm tra grants của cinema_api
+-- Check grants of cinema_api
 SELECT table_name, privilege_type
 FROM information_schema.role_table_grants
 WHERE grantee = 'cinema_api' AND table_schema = 'public'
 ORDER BY table_name, privilege_type;
 
--- Kiểm tra constraint 0003 & 0004 đã được xác thực
+-- Check that the 0003 and 0004 constraints are validated
 SELECT conname, contype, convalidated
 FROM pg_constraint
 WHERE connamespace = 'public'::regnamespace
@@ -55,7 +68,7 @@ WHERE connamespace = 'public'::regnamespace
   )
 ORDER BY conname;
 
--- Fingerprint nhanh theo số dòng và tổng tiền lịch sử
+-- Quick fingerprint by row count and historical totals
 SELECT 'users' AS tbl, count(*) AS cnt, NULL::numeric AS total_sum FROM users
 UNION ALL SELECT 'movies', count(*), NULL FROM movies
 UNION ALL SELECT 'theater_rooms', count(*), NULL FROM theater_rooms
@@ -65,68 +78,68 @@ UNION ALL SELECT 'bookings', count(*), COALESCE(sum(total_amount), 0) FROM booki
 UNION ALL SELECT 'booking_seats', count(*), COALESCE(sum(price_at_booking), 0) FROM booking_seats;
 ```
 
-5. **Phân nhánh áp migration bằng owner (`cinema_owner`):**
-   - Nếu DB đang ở `0002` (chưa có `0003`): áp `0003_booking_integrity.sql`, `0004_finite_money.sql` rồi `0005_username_case_insensitive.sql`.
-   - Nếu DB đã ở `0003`: áp `0004_finite_money.sql` rồi `0005_username_case_insensitive.sql`.
-   - Nếu DB đã ở `0004`: áp `0005_username_case_insensitive.sql`.
-   - Khi bản sao đã ở 0005, tiếp tục theo [quy trình 0006](#quy-tắc-username-thống-nhất-0006).
-   - Không bao giờ chạy lại `0001_baseline.sql` hoặc `backend/seeds/demo.sql` trên dữ liệu có sẵn.
+5. **Choose the migrations to apply as the owner (`cinema_owner`):**
+   - If the database is at `0002` (no `0003` yet): apply `0003_booking_integrity.sql`, `0004_finite_money.sql`, then `0005_username_case_insensitive.sql`.
+   - If the database is already at `0003`: apply `0004_finite_money.sql`, then `0005_username_case_insensitive.sql`.
+   - If the database is already at `0004`: apply `0005_username_case_insensitive.sql`.
+   - When the copy is already at 0005, continue with the [0006 procedure](#unified-username-policy-0006).
+   - Never run `0001_baseline.sql` or `backend/seeds/demo.sql` again on existing data.
 
-## Quyền xóa phim trên database hiện hữu
+## Movie Delete Permission on an Existing Database
 
-Database Compose mới tự áp dụng [migration quyền xóa phim](../backend/migrations/0002_movie_delete_permissions.sql). Với volume Compose đã có, chạy từ root để cập nhật quyền của role `cinema_api` bằng tài khoản chủ database:
+A new Compose database applies the [movie delete permission migration](../backend/migrations/0002_movie_delete_permissions.sql) automatically. For an existing Compose volume, run the following from the root to update the permissions of the `cinema_api` role with the database owner account:
 
 ```powershell
 Get-Content -Raw backend/migrations/0002_movie_delete_permissions.sql |
   docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U cinema_owner -d cinema
 ```
 
-Với PostgreSQL tự quản lý, chủ database cấp quyền `DELETE` trên `movies` và `showtimes` cho role chạy Flask. Lệnh cấp quyền có thể chạy lại.
+For a self-managed PostgreSQL server, the database owner grants `DELETE` on `movies` and `showtimes` to the role that runs Flask. The grant statement can be run again safely.
 
-## Nâng cấp toàn vẹn booking (0003)
+## Booking Integrity Upgrade (0003)
 
-Backup và thử restore, upgrade trên bản sao trước. Đặt lịch bảo trì vì migration khóa bảng booking và chi tiết, backfill và dựng unique index. Dừng các writer vào DB mục tiêu trong lúc áp dụng. Với volume Compose đã có và chưa áp dụng 0003, chạy một lần bằng role owner từ root:
+Back up first, then test the restore and the upgrade on a copy. Schedule a maintenance window, because the migration locks the booking and booking detail tables, backfills data and builds a unique index. Stop the writers to the target database while it runs. For an existing Compose volume that has not applied 0003 yet, run this once from the root with the owner role:
 
 ```sh
 docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U cinema_owner -d cinema < backend/migrations/0003_booking_integrity.sql
 ```
 
-PowerShell dùng `Get-Content -Raw backend/migrations/0003_booking_integrity.sql |` trước lệnh `docker compose exec` thay cho redirect `<`. Với PostgreSQL tự quản lý, dùng `psql -X -v ON_ERROR_STOP=1 -d <database> -f backend/migrations/0003_booking_integrity.sql`. Không chạy lại 0001 hoặc seed trên dữ liệu có sẵn.
+In PowerShell, put `Get-Content -Raw backend/migrations/0003_booking_integrity.sql |` before the `docker compose exec` command instead of the `<` redirect. For a self-managed PostgreSQL server, use `psql -X -v ON_ERROR_STOP=1 -d <database> -f backend/migrations/0003_booking_integrity.sql`. Do not run 0001 or the seed again on existing data.
 
-Nếu gặp 23505 do giữ ghế trùng từ trước, migration dừng và rollback. Chủ dữ liệu cần đối soát các booking bị ảnh hưởng trước khi áp dụng lại. Nếu không lấy được khóa trong 5 giây, kiểm tra writer đang hoạt động và thử lại trong cửa sổ bảo trì. Sau khi chạy, xác minh precision 12, scale 2 và hai constraint `booking_seats_showtime_seat_key`, `booking_seats_booking_showtime_fkey`. Không hạ precision xuống 10,2 khi đã có tổng vượt miền cũ.
+If error 23505 appears because of seats that were held twice before, the migration stops and rolls back. The data owner must reconcile the affected bookings before applying it again. If the lock cannot be obtained within 5 seconds, check for active writers and retry in the maintenance window. After it runs, verify precision 12 and scale 2 and the two constraints `booking_seats_showtime_seat_key` and `booking_seats_booking_showtime_fkey`. Do not lower the precision to 10,2 once totals beyond the old range exist.
 
-## Nâng cấp miền tiền (0004)
+## Finite Money Domain Upgrade (0004)
 
-Khi 0003 đã áp dụng, tiếp tục trong cùng cửa sổ bảo trì, sau khi dừng writer và đã xác minh backup qua restore biệt lập:
+When 0003 has been applied, continue in the same maintenance window, after stopping the writers and verifying the backup through an isolated restore:
 
 ```sh
 docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U cinema_owner -d cinema < backend/migrations/0004_finite_money.sql
 ```
 
-PowerShell dùng `Get-Content -Raw backend/migrations/0004_finite_money.sql |` rồi cùng lệnh `docker compose exec`. Với PostgreSQL tự quản lý dùng `psql -X -v ON_ERROR_STOP=1 -d <database> -f backend/migrations/0004_finite_money.sql`. File tự kiểm dữ liệu dưới khóa và dừng với 23514, báo số hàng theo từng bảng nếu gặp NaN, Infinity hoặc -Infinity. Không tự sửa dữ liệu. Nếu 0003 vừa commit và 0004 dừng, DB vẫn ở 0003.
+In PowerShell, use `Get-Content -Raw backend/migrations/0004_finite_money.sql |` followed by the same `docker compose exec` command. For a self-managed PostgreSQL server, use `psql -X -v ON_ERROR_STOP=1 -d <database> -f backend/migrations/0004_finite_money.sql`. The file checks the data under lock and stops with 23514, reporting the row count per table if it finds NaN, Infinity or -Infinity. It never repairs data on its own. If 0003 has just been committed and 0004 stops, the database stays at 0003.
 
-Trước khi mở writer, xác nhận ba constraint `showtimes_ticket_price_finite`, `bookings_total_amount_finite`, `booking_seats_price_at_booking_finite` đều có `convalidated = true`. Đối chiếu booking/seat history với trước migration, gọi `/health` và `/health/db`, rồi chạy smoke catalog, đặt/thanh toán/hủy trên suất được phép. Nếu cần phục hồi sau commit, dừng writer và restore trên cluster khác trước khi chuyển kết nối được duyệt. Không reset volume hay hạ precision.
+Before reopening the writers, confirm that the three constraints `showtimes_ticket_price_finite`, `bookings_total_amount_finite` and `booking_seats_price_at_booking_finite` all have `convalidated = true`. Compare booking and seat history with the state before the migration, call `/health` and `/health/db`, then run a smoke test of catalog, booking, payment and cancellation on an allowed showtime. If recovery is needed after the commit, stop the writers and restore on another cluster before switching to an approved connection. Do not reset the volume or lower the precision.
 
-## Tên đăng nhập không phân biệt hoa/thường (0005)
+## Case-Insensitive Usernames (0005)
 
-Ở phiên bản 0005, API lưu tên đăng nhập ở dạng NFKC đã cắt khoảng trắng hai đầu và so trùng không phân biệt hoa/thường (`Customer1`, ` customer1 ` và `ｃｕｓｔｏｍｅｒ１` là cùng tài khoản với `customer1`). `0005_username_case_insensitive.sql` thêm unique index `users_username_lower_key` trên `lower(username)`. File tự kiểm dữ liệu dưới khóa và dừng, không sửa dữ liệu: `23505` nếu có hai tên chỉ khác chữ hoa/thường, `23514` nếu có tên còn khoảng trắng hai đầu hoặc chưa ở dạng NFKC (tên đó sẽ không thể gõ lại khi đăng nhập). Câu truy vấn đối soát nằm trong HINT của lỗi.
+In version 0005 the API stores usernames in NFKC form with leading and trailing whitespace removed, and compares them without regard to case (`Customer1`, ` customer1 ` and the full-width `ｃｕｓｔｏｍｅｒ１` are the same account as `customer1`). `0005_username_case_insensitive.sql` adds the unique index `users_username_lower_key` on `lower(username)`. The file checks the data under lock and stops without changing it: `23505` if two names differ only in case, and `23514` if a name still has surrounding whitespace or is not in NFKC form (that name could not be typed again at login). The reconciliation query is in the HINT of the error.
 
 ```sh
 docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U cinema_owner -d cinema < backend/migrations/0005_username_case_insensitive.sql
 ```
 
-## Kiểm chứng độc lập
+## Independent Verification
 
-Từ root chạy `docker compose --profile test run --build --rm verify`. Nếu đã có server test riêng, dùng `python backend/tests/run_database.py`. Lệnh Bash cũ `bash database/tests/run_all.sh` vẫn gọi cùng runner. Cần chỉ định port test hoặc `PGPORT` tường minh khi dùng wrapper này. Cả integrity và reconciliation chạy bằng `psql`; concurrency commit vào database riêng của runner. [Tài liệu kiểm thử](../docs/database/database_test_documentation.md)
+From the root, run `docker compose --profile test run --build --rm verify`. If a separate test server already exists, use `python backend/tests/run_database.py`. The old Bash command `bash database/tests/run_all.sh` still calls the same runner. An explicit test port or `PGPORT` must be set when using this wrapper. Both the integrity and the reconciliation checks run with `psql`, and the concurrency checks commit to the runner's own database. [Test documentation](../docs/database/database_test_documentation.md)
 
-## Quy tắc username thống nhất (0006)
+## Unified Username Policy (0006)
 
-Trên bản sao phục hồi ở schema 0005, migration 0006 giữ unique index `users_username_lower_key`, áp một CHECK cho mọi tài khoản và dừng với SQLSTATE `23514` nếu còn dòng không hợp lệ. Kiểu cột là `varchar` và CHECK kiểm tra giới hạn 60 ký tự. Cách này giữ được khoảng trắng cuối đầu vào cho CHECK phát hiện khi ghi bằng SQL trực tiếp. React, legacy và Flask đều kiểm tra đầu vào gốc và kết quả chuẩn hóa NFKC. Frontend gửi dữ liệu gốc để Flask kiểm tra lại và lưu giá trị đã chuẩn hóa. PostgreSQL yêu cầu giá trị đã chuẩn hóa khi INSERT/UPDATE. Login tiếp tục chấp nhận khoảng trắng hai đầu theo cách tra cứu hiện có.
+On a restored copy at schema 0005, migration 0006 keeps the unique index `users_username_lower_key`, applies one CHECK to every account and stops with SQLSTATE `23514` if any invalid row remains. The column type is `varchar` and the CHECK enforces the 60-character limit. This keeps trailing whitespace in the original input so that the CHECK can detect it when data is written with direct SQL. React, the legacy UI and Flask all check both the original input and the NFKC-normalized result. The frontend sends the original input so Flask can check it again and store the normalized value. PostgreSQL requires the normalized value on INSERT and UPDATE. Login keeps accepting surrounding whitespace through the existing lookup.
 
-1. Khi có phê duyệt, dừng writer, backup database 0005 và kiểm tra restore trên đích riêng. Giữ database và volume cũ. Xác nhận hai tài khoản thử đã được duyệt vẫn đúng ID, username và role, không có booking và không có phụ thuộc mới. Trong môi trường khác, bỏ qua bước xóa trừ khi hai dòng đúng là dữ liệu thử đã được xác nhận.
-2. Trên bản sao đích đã đối chiếu, chạy `psql -X -v ON_ERROR_STOP=1 -d <database-dich> -f database/maintenance/remove_confirmed_test_accounts.sql`. Script khóa hai bảng, xác minh danh tính và phụ thuộc, và chỉ commit nếu xóa đúng hai dòng. Đây là thao tác bảo trì riêng.
-3. Chạy `psql -X -v ON_ERROR_STOP=1 -d <database-dich> -f backend/migrations/0006_username_validation.sql`. Nếu còn dữ liệu vi phạm, giữ website ở 0005 và quyết định từng dòng trước khi thử lại. Khoảng chờ lấy khóa cho mỗi bước là 5 giây.
-4. Xác minh `users_username_format_check` đã validate, unique index 0005 còn hiệu lực và chỉ hai dòng đã duyệt biến mất. So checksum tài khoản còn lại, lịch sử booking và sequence. Chạy `python -m scripts.check_schema` từ thư mục `backend/` và smoke test bằng bộ image cùng phiên bản trước khi mở lại ghi.
-5. Nếu bất kỳ kiểm tra nào thất bại trước khi mở ghi, khởi động lại dịch vụ 0005 với volume cũ. Nếu đã mở ghi, dừng writer và đối soát các giao dịch mới trước khi đổi kết nối.
+1. With approval, stop the writers, back up the 0005 database and check the restore on a separate target. Keep the old database and volume. Confirm that the two approved test accounts still have the correct ID, username and role, have no bookings and have no new dependencies. In another environment, skip the deletion step unless the two rows are confirmed test data.
+2. On the verified target copy, run `psql -X -v ON_ERROR_STOP=1 -d <target-database> -f database/maintenance/remove_confirmed_test_accounts.sql`. The script locks two tables, verifies identity and dependencies, and commits only if exactly two rows are deleted. This is a separate maintenance operation.
+3. Run `psql -X -v ON_ERROR_STOP=1 -d <target-database> -f backend/migrations/0006_username_validation.sql`. If violating data remains, keep the website at 0005 and decide each row before trying again. The lock wait for each step is 5 seconds.
+4. Verify that `users_username_format_check` is validated, that the 0005 unique index is still in force, and that only the two approved rows have disappeared. Compare the checksum of the remaining accounts, the booking history and the sequences. Run `python -m scripts.check_schema` from the `backend/` directory and smoke test with an image set of the same version before reopening writes.
+5. If any check fails before writes are reopened, restart the 0005 services with the old volume. If writes were already reopened, stop the writers and reconcile the new transactions before switching the connection.
 
-Compose tự áp dụng file 0006 trên volume mới. Với volume hiện có, thực hiện quy trình nâng cấp ở trên. Dump demo và ERD hiện hành là 0006. Xem [bản 0005 lưu trữ riêng](history/0005/README.md).
+Compose applies the 0006 file automatically on a new volume. For an existing volume, follow the upgrade procedure above. The demo dump and the current ERD are for schema 0006.

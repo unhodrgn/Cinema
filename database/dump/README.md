@@ -15,4 +15,4 @@
 3. 해당 데모 DB에 `pg_dump --no-owner --no-acl --encoding=UTF8`을 사용한다. `--schema-only`, `--format=plain`, `--format=custom`으로 세 파일을 만든다.
 4. 별개의 빈 DB에서 plain SQL은 `psql -X -v ON_ERROR_STOP=1`로, custom 파일은 `pg_restore --single-transaction --exit-on-error`로 복원한다. 카탈로그 수와 `users_username_format_check` 검증 여부를 비교한다.
 
-[복원 결과](../verification/0006/demo-dump-restore.txt) · [0005 보존본](../history/0005/README.md)
+[복원 결과](../verification/0006/demo-dump-restore.txt)
