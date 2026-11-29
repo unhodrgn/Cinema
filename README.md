@@ -374,7 +374,7 @@ database/
 docs/           API contract, data model, and business rules
 docker-compose.yml        Compose stack (api, frontend, local db, test profile)
 docker-compose.neon.yml   Override that points the API at Neon
-최종보고서_neon.pdf         Final report
+최종보고서.pdf         Final report
 cinema_presentation.pptx   Presentation (PDF copy: cinema_presentation.pdf)
 ```
 
